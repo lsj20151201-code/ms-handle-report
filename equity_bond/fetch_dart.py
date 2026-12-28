@@ -1,9 +1,10 @@
 """DART 공식 API로 연간 재무와 주식수를 모아 CSV로 저장. DART_KEY 환경변수 필요.
 
 python -m equity_bond.fetch_dart 출력폴더
+시간 예산(BUDGET)이 끝나면 받은 만큼 state.json.gz에 저장하고 정상 종료하며, 다시 실행하면 이어받는다.
 인증키는 요청 URL에 들어가므로 예외 메시지를 그대로 출력하지 않는다.
 """
-import csv, io, os, sys, time, zipfile
+import collections, csv, gzip, io, json, os, sys, threading, time, zipfile
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,15 +18,28 @@ ACCOUNTS = {"자본총계": "equity", "자본금": "capital", "비유동부채":
             "당기순이익(손실)": "net_income", "법인세차감전 순이익": "pretax", "법인세차감전순이익": "pretax"}
 
 
+BUDGET = 50 * 60                   # 초. 워크플로 제한 60분 안에 저장·커밋까지 마치기 위함
+START = time.monotonic()
+ERRORS, LOCAL = collections.Counter(), threading.local()
+
+
+class OutOfTime(Exception):
+    pass
+
+
 class DartError(RuntimeError):
     pass
 
 
 def call(path, raw=False, **params):
     params["crtfc_key"] = os.environ["DART_KEY"]
-    for i in range(5):
+    if not hasattr(LOCAL, "s"):
+        LOCAL.s = requests.Session()                       # 연결 재사용
+    for i in range(6):
+        if time.monotonic() - START > BUDGET:
+            raise OutOfTime
         try:
-            r = requests.get(API + path, params=params, timeout=60)
+            r = LOCAL.s.get(API + path, params=params, timeout=(10, 45))
             if r.status_code == 200:
                 if raw:
                     return r.content
@@ -34,8 +48,9 @@ def call(path, raw=False, **params):
                     return j.get("list", [])
                 if j["status"] not in ("800", "900"):
                     raise DartError(f"{path}: status {j['status']} {j.get('message')}")
-        except (requests.RequestException, ValueError):
-            pass
+            ERRORS[f"{path} HTTP {r.status_code}"] += 1
+        except (requests.RequestException, ValueError) as e:
+            ERRORS[f"{path} {type(e).__name__}"] += 1       # 메시지에는 키가 든 URL이 있어 종류만 기록
         time.sleep(2 ** i)
     raise DartError(f"{path}: 재시도 초과") from None
 
@@ -93,37 +108,77 @@ def write(path, rows):
         w = csv.DictWriter(f, keys); w.writeheader(); w.writerows(rows)
 
 
-def main(out):
-    out = Path(out); out.mkdir(parents=True, exist_ok=True)
-    cs = corps(); ids = sorted(cs)
-    print("상장·상장이력 회사", len(cs), flush=True)
-    jobs = [(y, rc, ids[i:i + 100]) for y, rc in [(y, ANNUAL) for y in YEARS] + [(max(YEARS) + 1, Q3)]
-            for i in range(0, len(ids), 100)]
+def collect(kind, keys, fn, state, workers=4):
+    """keys 중 아직 없는 것만 받아 state에 채운다. 시간이 다 되면 False."""
+    todo = [k for k in keys if f"{kind}|{k}" not in state]
+    print(f"{kind}: 전체 {len(keys)}, 남음 {len(todo)}", flush=True)
+    done, late, t0 = 0, threading.Event(), time.monotonic()
 
-    def fin(j):
-        y, rc, c = j
+    def job(k):
+        if late.is_set():
+            return None
+        try:
+            return k, fn(k)
+        except OutOfTime:
+            late.set()
+    with ThreadPoolExecutor(workers) as ex:
+        for r in ex.map(job, todo):
+            if r:
+                state[f"{kind}|{r[0]}"] = r[1]; done += 1
+                if done % 20 == 0:
+                    print(f"  {done}건 {time.monotonic() - t0:.0f}초 오류 {dict(ERRORS)}", flush=True)
+    print(f"{kind}: {done}건 완료, {time.monotonic() - t0:.0f}초, 오류 {dict(ERRORS)}", flush=True)
+    return not late.is_set()
+
+
+def gather(state):
+    if "corps" not in state:
+        state["corps"] = corps()
+    cs = state["corps"]; ids = sorted(cs)
+    print("상장·상장이력 회사", len(cs), flush=True)
+    jobs = {f"{y}/{rc}/{i}": (y, rc, ids[i:i + 100])
+            for y, rc in [(y, ANNUAL) for y in YEARS] + [(max(YEARS) + 1, Q3)] for i in range(0, len(ids), 100)}
+
+    def fin(k):
+        y, rc, c = jobs[k]
         rows = parse_accounts(call("fnlttMultiAcnt.json", corp_code=",".join(c), bsns_year=y, reprt_code=rc))
         return [{"year": y, "report": rc, "stock": cs[r["corp"]][0], "name": cs[r["corp"]][1], **r} for r in rows]
-    with ThreadPoolExecutor(6) as ex:
-        rows = [r for part in ex.map(fin, jobs) for r in part]
-    write(out / "fin.csv", rows)
-    print("재무 행", len(rows), flush=True)
+    if not collect("fin", list(jobs), fin, state):
+        return None
+    rows = [r for k in jobs for r in state["fin|" + k]]
     keep = set()                    # 2018년 이후 한 번이라도 자기자본 상위에 든 회사만 주식수 조회
     for y in range(2018, max(YEARS) + 1):
         top = sorted((r for r in rows if r["year"] == y and r["report"] == ANNUAL and r["off"] == 0),
                      key=lambda r: -r["equity"])[:UNIVERSE]
         keep |= {r["corp"] for r in top}
-    want = sorted({(r["corp"], r["year"], r["report"]) for r in rows
-                   if r["corp"] in keep and r["off"] == 0 and r["year"] >= 2017})
-    print("주식수 조회", len(want), flush=True)
+    want = sorted({f"{r['corp']}/{r['year']}/{r['report']}" for r in rows
+                   if r["corp"] in keep and r["off"] == 0 and r["year"] >= 2018})
 
     def sh(k):
-        s = parse_shares(call("stockTotqySttus.json", corp_code=k[0], bsns_year=k[1], reprt_code=k[2]))
-        return {"corp": k[0], "stock": cs[k[0]][0], "year": k[1], "report": k[2], **s} if s else None
-    with ThreadPoolExecutor(6) as ex:
-        srows = [r for r in ex.map(sh, want) if r]
-    write(out / "shares.csv", srows)
-    print("주식수 행", len(srows))
+        corp, y, rc = k.split("/")
+        s = parse_shares(call("stockTotqySttus.json", corp_code=corp, bsns_year=y, reprt_code=rc))
+        return {"corp": corp, "stock": cs[corp][0], "year": int(y), "report": rc, **s} if s else {}
+    if not collect("sh", want, sh, state):
+        return None
+    return rows, [state["sh|" + k] for k in want if state["sh|" + k]]
+
+
+def main(out):
+    out = Path(out); out.mkdir(parents=True, exist_ok=True)
+    f = out / "state.json.gz"
+    state = json.loads(gzip.decompress(f.read_bytes())) if f.exists() else {}
+    try:
+        res = gather(state)
+    except OutOfTime:
+        res = None
+    finally:                        # 오류로 끝나도 받은 만큼 남긴다
+        f.write_bytes(gzip.compress(json.dumps(state, ensure_ascii=False).encode()))
+    if res:
+        write(out / "fin.csv", res[0]); write(out / "shares.csv", res[1])
+        f.unlink()
+        print("완료: 재무 행", len(res[0]), "주식수 행", len(res[1]))
+    else:
+        print("시간 예산 종료: 중간 저장함. 다시 실행하면 이어받는다", dict(ERRORS))
 
 
 if __name__ == "__main__":

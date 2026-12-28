@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest import mock
 import pandas as pd
 from equity_bond import data_kr as K, run_kr as R
+from equity_bond import fetch_dart as F
 from equity_bond.fetch_dart import num, parse_accounts, parse_shares
 
 
@@ -22,6 +23,25 @@ class T(unittest.TestCase):
         r = parse_shares([dict(se="보통주", istc_totqy="100", distb_stock_co="90"),
                           dict(se="합계", istc_totqy="120", distb_stock_co="110")])
         self.assertEqual(r, {"issued": 120, "float": 110}); self.assertIsNone(num("-"))
+
+    def test_fetch_resumes_after_timeout(self):
+        calls = []
+
+        def fake(path, raw=False, **p):
+            calls.append(path)
+            if len(calls) == limit:
+                raise F.OutOfTime
+            if path.startswith("fnltt"):
+                return [item("자본총계", "10", "9"), item("당기순이익", "1", "1", sj="IS")]
+            return [dict(se="합계", istc_totqy="5", distb_stock_co="4")]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(F, "call", fake), \
+                mock.patch.object(F, "corps", lambda: {"1": ("000001", "합성")}), mock.patch("builtins.print"):
+            limit = 5; F.main(tmp)
+            self.assertFalse((Path(tmp) / "fin.csv").exists()); n = len(calls)
+            limit = -1; F.main(tmp)
+            self.assertEqual(len(pd.read_csv(f"{tmp}/fin.csv")), 24)          # 12개 보고서 × 2개년
+            self.assertEqual(len(pd.read_csv(f"{tmp}/shares.csv")), 9)
+            self.assertLess(len(calls) - n, 21)                                # 받은 것은 다시 받지 않음
 
     def test_split_factor(self):
         a = dict(issued=100, capital=100, equity=1000, net_income=50)
