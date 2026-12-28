@@ -50,6 +50,18 @@ class T(unittest.TestCase):
             self.assertEqual(len(pd.read_csv(f"{tmp}/shares.csv")), 9)
             self.assertLess(len(calls) - n, 21)                                # 받은 것은 다시 받지 않음
 
+    def test_error_keeps_progress(self):
+        def fake(path, raw=False, **p):
+            if path.startswith("stock"):
+                raise F.DartError("차단")
+            return [item("자본총계", "10", "9"), item("당기순이익", "1", "1", sj="IS")]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(F, "call", fake), \
+                mock.patch.object(F, "corps", lambda: {"1": ("000001", "합성")}), mock.patch("builtins.print"):
+            F.main(tmp)
+            self.assertTrue((Path(tmp) / "state.json.gz").exists())
+            with self.assertRaises(F.DartError):       # 진전이 없으면 실패로 알린다
+                F.main(tmp)
+
     def test_split_factor(self):
         a = dict(issued=100, capital=100, equity=1000, net_income=50)
         self.assertEqual(K.split_factor(a, dict(issued=500, capital=100, equity=1050, net_income=50)), 5)

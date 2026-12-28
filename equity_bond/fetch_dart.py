@@ -23,6 +23,17 @@ START = time.monotonic()
 ERRORS, LOCAL = collections.Counter(), threading.local()
 
 
+_LOCK, _SLOT = threading.Lock(), [0.0]
+
+
+def throttle(per_sec=5):
+    """전체 스레드 합산 초당 5건. DART는 분당 1,000회 안팎의 과다 접속을 차단한다."""
+    with _LOCK:
+        t = max(time.monotonic(), _SLOT[0])
+        _SLOT[0] = t + 1 / per_sec
+    time.sleep(max(0, t - time.monotonic()))
+
+
 class OutOfTime(Exception):
     pass
 
@@ -38,6 +49,7 @@ def call(path, raw=False, **params):
     for i in range(6):
         if time.monotonic() - START > BUDGET:
             raise OutOfTime
+        throttle()
         try:
             r = LOCAL.s.get(API + path, params=params, timeout=(10, 45))
             if r.status_code == 200:
@@ -125,11 +137,14 @@ def collect(kind, keys, fn, state, workers=4):
             return k, fn(k)
         except OutOfTime:
             late.set()
+        except DartError as e:              # 한 건이 끝내 실패하면 전체를 멈추고 받은 만큼 저장
+            print("중단:", e, flush=True)
+            late.set()
     with ThreadPoolExecutor(workers) as ex:
         for r in ex.map(job, todo):
             if r:
                 state[f"{kind}|{r[0]}"] = r[1]; done += 1
-                if done % 20 == 0:
+                if done % (20 if kind != "sh" else 500) == 0:
                     print(f"  {done}건 {time.monotonic() - t0:.0f}초 오류 {dict(ERRORS)}", flush=True)
     print(f"{kind}: {done}건 완료, {time.monotonic() - t0:.0f}초, 오류 {dict(ERRORS)}", flush=True)
     return not late.is_set()
@@ -194,6 +209,7 @@ def main(out):
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     f = out / "state.json.gz"
     state = json.loads(gzip.decompress(f.read_bytes())) if f.exists() else {}
+    before = len(state)
     try:
         res = gather(state)
     except OutOfTime:
@@ -207,6 +223,8 @@ def main(out):
         print("완료" if res[2] else "주식수 일부만 완료", "재무 행", len(res[0]), "주식수 행", len(res[1]))
     else:
         print("시간 예산 종료: 중간 저장함. 다시 실행하면 이어받는다", dict(ERRORS))
+    if len(state) == before and not (res and res[2]):
+        raise DartError("이번 실행에서 받은 것이 없음")
 
 
 if __name__ == "__main__":
