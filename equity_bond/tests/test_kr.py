@@ -1,0 +1,58 @@
+import tempfile, unittest
+from pathlib import Path
+from unittest import mock
+import pandas as pd
+from equity_bond import data_kr as K, run_kr as R
+from equity_bond.fetch_dart import num, parse_accounts, parse_shares
+
+
+def item(nm, th, fr, div="CFS", sj="BS"):
+    return dict(corp_code="1", fs_div=div, sj_div=sj, account_nm=nm, rcept_no="20190401000001",
+                thstrm_dt="2018.12.31 현재", thstrm_amount=th, frmtrm_amount=fr, bfefrmtrm_amount="-")
+
+
+class T(unittest.TestCase):
+    def test_accounts(self):
+        r = parse_accounts([item("자본총계", "1,000", "900"), item("자본총계", "5", "5", "OFS"),
+                            item("당기순이익(손실)", "-20", "10", sj="IS")])
+        self.assertEqual([(x["off"], x["equity"], x["net_income"]) for x in r], [(0, 1000, -20), (1, 900, 10)])
+        self.assertEqual(r[0]["filed"], "20190401")
+
+    def test_shares(self):
+        r = parse_shares([dict(se="보통주", istc_totqy="100", distb_stock_co="90"),
+                          dict(se="합계", istc_totqy="120", distb_stock_co="110")])
+        self.assertEqual(r, {"issued": 120, "float": 110}); self.assertIsNone(num("-"))
+
+    def test_split_factor(self):
+        a = dict(issued=100, capital=100, equity=1000, net_income=50)
+        self.assertEqual(K.split_factor(a, dict(issued=500, capital=100, equity=1050, net_income=50)), 5)
+        self.assertEqual(K.split_factor(a, dict(issued=200, capital=200, equity=1050, net_income=50)), 2)   # 무상
+        self.assertEqual(K.split_factor(a, dict(issued=200, capital=200, equity=2000, net_income=50)), 1)   # 유상
+
+    def test_pipeline_with_split(self):
+        """합성 데이터: 2021년 5:1 분할 전후 시가총액이 이어지고 전체 실행이 끝난다."""
+        fin, sh, eq = [], [], 1000.0
+        hist = {}
+        for y in range(2013, 2026):
+            ni = eq * .18; eq += ni; hist[y] = (eq, ni)
+        for y in range(2015, 2026):
+            for off in range(3):
+                e, ni = hist[y - off]
+                fin.append(dict(year=y, report="11011", stock="000001", name="합성", corp="1", off=off, filed=f"{y+1}0331",
+                                end=f"{y}.12.31 현재", equity=e, net_income=ni, pretax=ni, lt_debt=0, capital=100))
+            n = 100 if y < 2021 else 500
+            sh.append(dict(corp="1", stock="000001", year=y, report="11011", issued=n, float=n))
+        idx = pd.date_range("2019-06-30", "2026-12-31", freq="ME")
+        s = pd.Series([hist[d.year - 1 if d.month >= 6 else d.year - 2][0] / 500 for d in idx], index=idx)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(K, "prices", lambda t: s), \
+                mock.patch.object(R, "OUT", Path(tmp) / "out"), \
+                mock.patch.object(R, "load", lambda f=R.load: f(Path(tmp))), mock.patch("builtins.print"):
+            pd.DataFrame(fin).to_csv(f"{tmp}/fin.csv"); pd.DataFrame(sh).to_csv(f"{tmp}/shares.csv")
+            R.main()
+            p = pd.read_csv(f"{tmp}/out/picks_history.csv")
+        self.assertEqual(len(p), 8)
+        self.assertTrue(((p.pbr - 1).abs() < 1e-6).all())
+
+
+if __name__ == "__main__":
+    unittest.main()
