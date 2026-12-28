@@ -9,6 +9,8 @@ from .screener import Rules
 
 OUT = Path(__file__).parent / "results"
 N, Y0, Y1 = 600, 2014, 2026
+# Yahoo 가격 오류(월 310배, 14.6배): CHRD는 파산 재편 전후 가격이 이어짐, IVT는 병합 미반영
+BAD_PRICE = {"CHRD", "IVT"}
 STRICT = Rules(avg_roe=.20, min_roe=.15)
 
 
@@ -19,6 +21,8 @@ def load():
         co = D.company(c)
         p = D.prices(co["tickers"][0]) if co["tickers"] else None
         cover[c] = p is not None and bool(co["rows"])
+        if cover[c] and co["tickers"][0] in BAD_PRICE:
+            cover[c] = False
         if cover[c]:
             t = co["tickers"][0]
             fund[t], names[c] = co["rows"], (t, co["name"], co["sic"])
@@ -67,9 +71,12 @@ def main():
     tab.to_csv(OUT / "summary.csv"); base.to_csv(OUT / "yearly.csv", index=False)
     pd.DataFrame(curves).to_csv(OUT / "nav.csv")
     now.sort_values(["passed", "exp_return"], ascending=False).to_csv(OUT / "screen_now.csv", index=False)
+    allrows = pd.concat(base_scr.values())
+    print("단위오류만으로 탈락:", allrows.fails.map(lambda f: f == ["데이터의심"]).sum(), "/", len(allrows))
+    print("통과 중 장기부채 미확인:", (~allrows[allrows.passed].debt_known.astype(bool)).sum(), "/", allrows.passed.sum())
     pd.concat([s[s.passed].assign(date=d) for d, s in base_scr.items()]).drop(columns="fails").to_csv(OUT / "picks_history.csv", index=False)
     pd.set_option("display.width", 220, "display.max_columns", 30, "display.max_colwidth", 90)
-    print(tab.round(3)); print(base.round(3).to_string())
+    print(tab.round(3)); print(base.to_string(float_format='%.3f'))
     print("10Y", bond(dates[-1])); print(now[now.passed].sort_values("exp_return", ascending=False).round(3).to_string())
     print(now.fails.str.split(",").explode().value_counts())
 
