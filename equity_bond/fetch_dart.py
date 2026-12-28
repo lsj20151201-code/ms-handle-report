@@ -4,7 +4,7 @@ python -m equity_bond.fetch_dart 출력폴더
 시간 예산(BUDGET)이 끝나면 받은 만큼 state.json.gz에 저장하고 정상 종료하며, 다시 실행하면 이어받는다.
 인증키는 요청 URL에 들어가므로 예외 메시지를 그대로 출력하지 않는다.
 """
-import collections, csv, gzip, io, json, os, sys, threading, time, zipfile
+import collections, csv, gzip, io, json, os, re, sys, threading, time, zipfile
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -82,7 +82,11 @@ def parse_accounts(items):
         for off, col in ((0, "thstrm"), (1, "frmtrm"), (2, "bfefrmtrm")):
             row = {}
             for x in fs[div]:
+                nm = x["account_nm"].replace(" ", "")
                 f, v = ACCOUNTS.get(x["account_nm"].strip()), num(x.get(col + "_amount"))
+                if not f and x["sj_div"] in ("IS", "CIS") and "지배" not in nm and "주당" not in nm \
+                        and re.search(r"(당기|분기|반기|연결)[^가-힣]*(순|연결순)?(이익|손익|손실)", nm):
+                    f = "net_income"                         # 연결당기순이익 등 이름이 다른 경우
                 if f and v is not None:
                     row.setdefault(f, v)
             if row.get("equity") is not None:
@@ -146,21 +150,44 @@ def gather(state):
     if not collect("fin", list(jobs), fin, state):
         return None
     rows = [r for k in jobs for r in state["fin|" + k]]
+    # 순이익이 빠진 보고서만 넓은 이름 규칙으로 다시 조회
+    miss = {}
+    for r in rows:
+        if r["off"] == 0 and r.get("net_income") is None:
+            miss.setdefault(f"{r['year']}/{r['report']}", set()).add(r["corp"])
+
+    def refetch(k):
+        y, rc = k.split("/")
+        c = sorted(miss[k])
+        items = call("fnlttMultiAcnt.json", corp_code=",".join(c), bsns_year=y, reprt_code=rc)
+        names = sorted({x["account_nm"] for x in items if x["sj_div"] != "BS"})
+        return {"rows": [{"year": int(y), "report": rc, "stock": cs[r["corp"]][0], "name": cs[r["corp"]][1], **r}
+                         for r in parse_accounts(items)], "names": names}
+    if not collect("fix", sorted(miss), refetch, state):
+        return None
+    for k in miss:
+        new = {(r["corp"], r["year"], r["report"], r["off"]): r for r in state["fix|" + k]["rows"]}
+        rows = [new.get((r["corp"], r["year"], r["report"], r["off"]), r) for r in rows]
     keep = set()                    # 2018년 이후 한 번이라도 자기자본 상위에 든 회사만 주식수 조회
     for y in range(2018, max(YEARS) + 1):
         top = sorted((r for r in rows if r["year"] == y and r["report"] == ANNUAL and r["off"] == 0),
                      key=lambda r: -r["equity"])[:UNIVERSE]
         keep |= {r["corp"] for r in top}
+    roe = {}
+    for r in rows:
+        if r["corp"] in keep and r["off"] == 0 and r["report"] == ANNUAL and r["equity"] > 0:
+            roe.setdefault(r["corp"], []).append((r.get("net_income") or 0) / r["equity"])
+    avg = {c: sum(v) / len(v) for c, v in roe.items()}      # 조건을 통과할 만한 고ROE 회사부터 조회
     want = sorted({f"{r['corp']}/{r['year']}/{r['report']}" for r in rows
-                   if r["corp"] in keep and r["off"] == 0 and r["year"] >= 2018})
+                   if r["corp"] in keep and r["off"] == 0 and r["year"] >= 2018},
+                  key=lambda k: (-avg.get(k[:k.index("/")], -9), k))
 
     def sh(k):
         corp, y, rc = k.split("/")
         s = parse_shares(call("stockTotqySttus.json", corp_code=corp, bsns_year=y, reprt_code=rc))
         return {"corp": corp, "stock": cs[corp][0], "year": int(y), "report": rc, **s} if s else {}
-    if not collect("sh", want, sh, state):
-        return None
-    return rows, [state["sh|" + k] for k in want if state["sh|" + k]]
+    full = collect("sh", want, sh, state, 6)
+    return rows, [state["sh|" + k] for k in want if state.get("sh|" + k)], full
 
 
 def main(out):
@@ -175,8 +202,9 @@ def main(out):
         f.write_bytes(gzip.compress(json.dumps(state, ensure_ascii=False).encode()))
     if res:
         write(out / "fin.csv", res[0]); write(out / "shares.csv", res[1])
-        f.unlink()
-        print("완료: 재무 행", len(res[0]), "주식수 행", len(res[1]))
+        if res[2]:
+            f.unlink()
+        print("완료" if res[2] else "주식수 일부만 완료", "재무 행", len(res[0]), "주식수 행", len(res[1]))
     else:
         print("시간 예산 종료: 중간 저장함. 다시 실행하면 이어받는다", dict(ERRORS))
 

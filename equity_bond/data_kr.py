@@ -44,8 +44,12 @@ def split_factor(a, b):
     return 1.0
 
 
-def fundamentals(fin, shares):
-    """종목코드 → 공시 행 목록. shares_adj = 이후 분할을 모두 반영한 유통주식수(네이버 수정주가와 같은 기준)."""
+def fundamentals(fin, shares, strict=False):
+    """종목코드 → 공시 행 목록. shares_adj = 이후 분할을 모두 반영한 유통주식수(네이버 수정주가와 같은 기준).
+
+    DART는 최종 정정본의 접수일만 준다. 기본은 접수일이 법정기한(결산 후 90일)+30일보다 늦으면
+    원보고서가 기한에 제출된 것으로 보고, strict=True면 접수일 전에는 쓰지 않는다.
+    """
     sh = {(r.stock, r.year, r.report): r for r in shares.itertuples()}
     out = {}
     clean = lambda v: None if pd.isna(v) else float(v)
@@ -57,7 +61,11 @@ def fundamentals(fin, shares):
             if not m or pd.isna(r.net_income) or not r.equity:
                 continue
             end = pd.Timestamp(int(m[1]) - r.off, int(m[2]), 1) + pd.offsets.MonthEnd(0)
-            rows.append({"fy_end": end.to_pydatetime(), "filed": dt.datetime.strptime(str(r.filed), "%Y%m%d"),
+            filed = dt.datetime.strptime(str(r.filed), "%Y%m%d")
+            due = pd.Timestamp(int(m[1]), int(m[2]), 1) + pd.offsets.MonthEnd(0) + pd.Timedelta(days=120)
+            if not strict:
+                filed = min(filed, due.to_pydatetime())
+            rows.append({"fy_end": end.to_pydatetime(), "filed": filed,
                          "net_income": float(r.net_income), "equity": float(r.equity),
                          "pretax": clean(r.pretax), "lt_debt": clean(r.lt_debt), "year": r.year, "off": r.off})
         cur = g[g.off == 0].sort_values("year")

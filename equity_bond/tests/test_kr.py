@@ -19,6 +19,13 @@ class T(unittest.TestCase):
         self.assertEqual([(x["off"], x["equity"], x["net_income"]) for x in r], [(0, 1000, -20), (1, 900, 10)])
         self.assertEqual(r[0]["filed"], "20190401")
 
+    def test_net_income_names(self):
+        for nm in ("연결당기순이익", "당기순이익", "당기순이익(손실)", "연결당기순손익"):
+            r = parse_accounts([item("자본총계", "10", "9"), item(nm, "3", "2", sj="IS")])
+            self.assertEqual(r[0].get("net_income"), 3, nm)
+        r = parse_accounts([item("자본총계", "10", "9"), item("지배기업 소유주지분 당기순이익", "3", "2", sj="IS")])
+        self.assertNotIn("net_income", r[0])
+
     def test_shares(self):
         r = parse_shares([dict(se="보통주", istc_totqy="100", distb_stock_co="90"),
                           dict(se="합계", istc_totqy="120", distb_stock_co="110")])

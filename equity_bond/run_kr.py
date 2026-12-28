@@ -22,12 +22,12 @@ def load(folder=HERE / "data_kr"):
     px = {k: v for k, v in px.items() if len(v)}
     for i in ("KOSPI", "KOSDAQ"):
         px[i] = K.prices(i)
-    fund = K.fundamentals(fin[fin.stock.isin(names)], sh)
-    return univ, fund, pd.DataFrame(px).sort_index(), fin.drop_duplicates("stock", keep="last").set_index("stock").name
+    fund, fund_strict = [K.fundamentals(fin[fin.stock.isin(names)], sh, s) for s in (False, True)]
+    return univ, fund, fund_strict, pd.DataFrame(px).sort_index(), fin.drop_duplicates("stock", keep="last").set_index("stock").name
 
 
 def main():
-    univ, fund, px, names = load()
+    univ, fund, fund_strict, px, names = load()
     dates = [pd.Timestamp(f"{y}-06-30") for y in range(Y0, Y1 + 1)] + [px.index[-1]]
     mcap = lambda t, d, row: px.at[d, t] * row["shares_adj"] if row.get("shares_adj") else None
     # 국채 10년물 시계열은 접근할 수 없다. 금리가 6% 미만이면 필요수익률은 항상 허들 10%라 결과에 영향이 없다.
@@ -39,11 +39,11 @@ def main():
         "허들 8%": {"rules": replace(B, hurdle=.08)}, "허들 12%": {"rules": replace(B, hurdle=.12)},
         "질 조건만": {"rules": replace(B, hurdle=-.9, spread=-.9)},
         "가격 조건만": {"rules": replace(B, avg_roe=-9, min_roe=-9, max_roe_std=9, max_debt_years=1e9)},
-        "비용 0.5%": {"cost": .005}}
+        "비용 0.5%": {"cost": .005}, "정정공시 엄격": {"fund": fund_strict}}
     OUT.mkdir(exist_ok=True)
     tab, curves = {}, {}
     for k, v in variants.items():
-        nav, u, log, scr = run(px, fund, mcap, bond, dates, rules=v.pop("rules", B), universe_fn=members, **v)
+        nav, u, log, scr = run(px, v.pop("fund", fund), mcap, bond, dates, rules=v.pop("rules", B), universe_fn=members, **v)
         tab[k], curves[k] = {**stats(nav), "avg_n": log.passed.mean()}, nav
         if k == "기본(현금)":
             base, base_scr = log, scr
