@@ -1,0 +1,31 @@
+name: fetch-dart
+on:
+  push:
+    branches: [claude/happy-rubin-nlpw19]
+    paths: [equity_bond/fetch_dart.py, .github/workflows/fetch-dart.yml]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install requests
+      - name: Check DART_KEY exists
+        env: { DART_KEY: "${{ secrets.DART_KEY }}" }
+        run: test -n "$DART_KEY"
+      - name: Fetch DART data
+        env: { DART_KEY: "${{ secrets.DART_KEY }}" }
+        run: python -m equity_bond.fetch_dart equity_bond/data_kr
+      - name: Commit data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add equity_bond/data_kr
+          git diff --cached --quiet || git commit -m "Add DART fundamentals data"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
