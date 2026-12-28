@@ -65,8 +65,11 @@ class T(unittest.TestCase):
     def test_split_factor(self):
         a = dict(issued=100, capital=100, equity=1000, net_income=50)
         self.assertEqual(K.split_factor(a, dict(issued=500, capital=100, equity=1050, net_income=50)), 5)
-        self.assertEqual(K.split_factor(a, dict(issued=200, capital=200, equity=1050, net_income=50)), 2)   # 무상
-        self.assertEqual(K.split_factor(a, dict(issued=200, capital=200, equity=2000, net_income=50)), 1)   # 유상
+        f = lambda n, cap, eq, p: K.split_factor(a, dict(issued=n, capital=cap, equity=eq, net_income=50), p)
+        self.assertEqual(f(200, 200, 1050, 20), 2)                     # 무상증자
+        self.assertEqual(f(200, 200, 3050, 20), 1)                     # 유상증자
+        self.assertAlmostEqual(f(420, 420, 1450, 20), 4)               # 유상 20주 + 무상 4배
+        self.assertEqual(f(500, None, 1050, 20), 5)                    # 자본금 결측
 
     def test_pipeline_with_split(self):
         """합성 데이터: 2021년 5:1 분할 전후 시가총액이 이어지고 전체 실행이 끝난다."""

@@ -19,11 +19,15 @@ def load(folder=HERE / "data_kr"):
     names = sorted({s for v in univ.values() for s in v})
     with ThreadPoolExecutor(6) as ex:
         px = dict(zip(names, ex.map(K.prices, names)))
-    px = {k: v for k, v in px.items() if len(v)}
+    # 한 달 10배 이상 뛴 종목은 병합·재상장이 수정주가에 반영되지 않은 것으로 보고 제외
+    bad = [k for k, v in px.items() if len(v) and v.pct_change().max() > 9]
+    print("가격 오류로 제외:", bad)
+    px = {k: v for k, v in px.items() if len(v) and k not in bad}
     for i in ("KOSPI", "KOSDAQ"):
         px[i] = K.prices(i)
-    fund, fund_strict = [K.fundamentals(fin[fin.stock.isin(names)], sh, s) for s in (False, True)]
-    return univ, fund, fund_strict, pd.DataFrame(px).sort_index(), fin.drop_duplicates("stock", keep="last").set_index("stock").name
+    px = pd.DataFrame(px).sort_index()
+    fund, fund_strict = [K.fundamentals(fin[fin.stock.isin(names)], sh, s, px) for s in (False, True)]
+    return univ, fund, fund_strict, px, fin.drop_duplicates("stock", keep="last").set_index("stock").name
 
 
 def main():
