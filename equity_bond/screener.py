@@ -18,6 +18,8 @@ class Rules:
     hurdle: float = 0.10          # 10년 기대수익률 하한
     spread: float = 0.04          # 국채 10년 금리 대비 최소 초과폭
     horizon: int = 10
+    need_growth: bool = True      # 순이익이 관찰 기간 첫해보다 커야 하는지
+    last_roe: float = -9.0        # 최근 연도 ROE 하한 (매도 규칙용)
 
 
 def expected_return(pbr, roe, years=10):
@@ -57,9 +59,12 @@ def evaluate(rows, mcap, bond_yield, rules=Rules()):
     if avg < rules.avg_roe: fails.append("평균ROE")
     if low < rules.min_roe: fails.append("최저ROE")
     if sd > rules.max_roe_std: fails.append("ROE변동성")
-    if last["net_income"] <= rows[-len(hist)]["net_income"]: fails.append("이익성장")
+    growth = last["net_income"] > rows[-len(hist)]["net_income"]
+    if rules.need_growth and not growth: fails.append("이익성장")
+    if hist[-1] < rules.last_roe: fails.append("최근ROE")
     debt = last.get("lt_debt") or 0.0
-    if last["net_income"] <= 0 or debt / last["net_income"] > rules.max_debt_years:
+    debt_years = debt / last["net_income"] if last["net_income"] > 0 else float("inf")
+    if last["net_income"] <= 0 or debt_years > rules.max_debt_years:
         fails.append("부채")
     roe = min(avg, hist[-1], rules.roe_cap)      # 평균·최근 중 낮은 값을 쿠폰으로 사용
     pbr = mcap / last["equity"]
@@ -73,6 +78,7 @@ def evaluate(rows, mcap, bond_yield, rules=Rules()):
             "pretax_yield": pretax / mcap if pretax else None,
             "exp_return": exp, "required": need,
             "max_buy_mcap": max_buy_pbr(roe, need, rules.horizon) * last["equity"],
+            "last_roe": hist[-1], "growth": growth, "debt_years": debt_years,
             "debt_known": last.get("lt_debt") is not None,
             "fails": fails, "passed": not fails}
 

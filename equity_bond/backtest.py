@@ -27,9 +27,10 @@ def holding_path(prices, weights, d0, d1):
 
 
 def run(prices, fundamentals, mcap_fn, bond_fn, rebal_dates, rules=Rules(),
-        top_n=20, max_weight=0.10, cost=0.002, universe_fn=None, idle=None):
-    """idle: 미투자분을 넣을 가격열(예: SPY). None이면 수익률 0의 현금."""
-    curve, univ, log, screens, prev = [], [], [], {}, {}
+        top_n=20, max_weight=0.10, cost=0.002, universe_fn=None, idle=None, sell_rules=None):
+    """idle: 미투자분을 넣을 가격열(예: SPY). None이면 수익률 0의 현금.
+    sell_rules: 주면 이미 가진 종목은 이 (느슨한) 조건을 지키는 동안 팔지 않고, 빈자리만 새로 채운다."""
+    curve, univ, log, screens, prev, held = [], [], [], {}, {}, []
     nav = unav = 1.0
     for d0, d1 in zip(rebal_dates, rebal_dates[1:]):
         names = universe_fn(d0) if universe_fn else list(fundamentals)
@@ -37,6 +38,11 @@ def run(prices, fundamentals, mcap_fn, bond_fn, rebal_dates, rules=Rules(),
         s = screen(d0, fundamentals, mcap_fn, bond_fn(d0), rules, names)
         screens[d0] = s
         pick = s[s.passed].nlargest(top_n, "exp_return").ticker.tolist() if len(s) else []
+        if sell_rules and held:
+            h = screen(d0, fundamentals, mcap_fn, bond_fn(d0), sell_rules, [t for t in held if t in names])
+            keep = h[h.passed].nlargest(top_n, "exp_return").ticker.tolist() if len(h) else []
+            pick = keep + [t for t in pick if t not in keep][:top_n - len(keep)]
+        held = pick
         w = {t: min(1 / len(pick), max_weight) for t in pick}
         if idle and (rest := 1 - sum(w.values())) > 1e-9:
             w[idle] = w.get(idle, 0) + rest
