@@ -45,12 +45,12 @@ def to_rules(c):
     return dict(rules=buy, sell_rules=sell, top_n=c["top_n"], max_weight=c["max_weight"])
 
 
-def tables(m, dates):
+def tables(m, dates, min_pbr=.2):
     out = []
     for a, b in zip(dates, dates[1:]):
         names = [t for t in m["members"](a) if t in m["px"] and pd.notna(m["px"].at[a, t])]
         s = screen(a, m["fund"], m["mcap"], m["bond"](a), LOOSE, names).dropna(subset=["pbr"])
-        s = s[s.pbr >= .2].sort_values("exp_return", ascending=False, kind="stable").reset_index(drop=True)
+        s = s[s.pbr >= min_pbr].sort_values("exp_return", ascending=False, kind="stable").reset_index(drop=True)
         p = m["px"].loc[a:b, s.ticker].ffill()
         s["ret"] = (p.iloc[-1] / p.iloc[0] - 1).values
         i = m["px"][m["idx"]]
